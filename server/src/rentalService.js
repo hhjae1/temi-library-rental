@@ -25,7 +25,7 @@ const ITEM_COLUMNS = `
 
 const REQUEST_SELECT = `
   SELECT r.*, ${ITEM_COLUMNS},
-         z.name AS zone_name, z.temi_location, z.sim_travel_sec
+         z.name AS zone_name, z.temi_location, z.sim_travel_sec, z.x AS zone_x, z.y AS zone_y, z.yaw AS zone_yaw
   FROM requests r
   JOIN items i ON i.id = r.item_id
   JOIN categories c ON c.id = i.category_id

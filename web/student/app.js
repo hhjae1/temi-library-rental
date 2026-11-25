@@ -1,7 +1,7 @@
 // 학생 앱 (Figma "도서관 온기" 시안 기준)
 // 화면: 대여 홈 → 물품 상세 → 배달 위치 선택 → temi 배달 현황 → 나의 대여 현황 (+ 이용 안내)
 import { $, api, esc, OPEN_STATUSES, storage, subscribe, toast } from '/shared/api.js';
-import { drawMap, loadMap } from '/shared/map.js';
+import { createLayoutView, loadLayout, seatOf } from '/shared/layout.js';
 import { icon, illustration } from './illustrations.js';
 
 const USER_KEY = 'tlr.userId';
@@ -17,7 +17,7 @@ const state = {
   auth: null, // 도착 시 temi에 보여줄 QR과 예비 PIN { requestId, payload, pin, qrDataUrl }
   detail: null, // 물품 상세 선택 { categoryId, itemId, quantity, guideOk }
   draft: null, // 좌석 입력 중인 요청 { mode, itemId, quantity, rentalId, seat }
-  mapData: null, // TEMI 맵 (temi가 보내 준 적이 있으면)
+  layout: null, // 열람실 지도 (책상·의자별 좌석 번호)
 };
 
 const root = $('#app');
@@ -76,7 +76,7 @@ const lastSeat = () => storage.get(SEAT_KEY) ?? '';
 
 async function loadAll() {
   [state.catalog, state.info, state.robot] = await Promise.all([api('/catalog'), api('/info'), api('/robot')]);
-  state.mapData = await loadMap(state.robot.mapVersion).catch(() => null);
+  state.layout = await loadLayout().catch(() => null);
   if (state.userId) await loadMine();
 }
 
@@ -122,16 +122,14 @@ async function run(action) {
 subscribe({
   items: () => run(async () => ((state.catalog = await api('/catalog')), render())),
   robot(robot) {
-    const mapChanged = robot.mapVersion !== state.robot?.mapVersion;
     state.robot = robot;
     const pill = $('#robot-pill');
     if (pill) pill.outerHTML = robotPill();
-    if (mapChanged) run(async () => ((state.mapData = await loadMap(robot.mapVersion)), render()));
   },
   // 이동 중 1초에 몇 번씩 온다. 화면 전체 대신 지도만 다시 그린다
   position(position) {
     if (state.robot) state.robot.position = position;
-    paintMiniMap();
+    maps.live?.update({ robot: position });
   },
   request(req) {
     if (req.user_id === state.userId) run(async () => (await loadMine(), render()));
@@ -346,6 +344,8 @@ function viewLocation() {
         <p class="lead">지금 앉아 있는 ${esc(serviceArea)} 좌석 번호를 알려주세요.</p>
       </section>
 
+      ${state.layout ? mapCard('seat-map', '지도에서 자리 고르기', '책상을 누르면 커지고, 의자를 누르면 골라져요') : ''}
+
       <label class="field">
         <span>좌석 번호</span>
         <div class="input">
@@ -360,7 +360,7 @@ function viewLocation() {
         <div class="kv"><span>${isRental ? '대여 물품' : '반납 물품'}</span><b>${esc(d.label)} · ${d.quantity}개</b></div>
         <div class="divider"></div>
         <div class="kv"><span>${isRental ? '배달 장소' : '방문 장소'}</span><b>${esc(serviceArea)}</b></div>
-        <div class="kv"><span>좌석</span><b id="sum-seat">${d.seat ? `${esc(d.seat)}번` : '-'}</b></div>
+        <div class="kv"><span>좌석</span><b id="sum-seat">${seatText(d.seat)}</b></div>
       </section>
       <p class="caption">요청 후 진행 상황은 대여 현황에서 볼 수 있어요.\n배달 가능 여부는 운영 조건에 따라 달라질 수 있어요.</p>
     </main>
@@ -471,14 +471,7 @@ function viewDelivery(r) {
         <ol class="steps">${steps}</ol>
       </section>
 
-      ${
-        state.mapData
-          ? `<section class="card map-card">
-              <div class="section-head"><h2>temi 실시간 위치</h2><span class="caption">${esc(r.seat)}번 좌석 구역까지</span></div>
-              <canvas id="mini-map" aria-label="도서관 지도 위 temi 현재 위치"></canvas>
-            </section>`
-          : ''
-      }
+      ${state.layout ? mapCard('live-map', 'temi 실시간 위치', `${esc(seatText(r.seat))}까지`) : ''}
 
       <section class="card summary">
         <div class="kv"><span>${isRental ? '받을 물품' : '돌려줄 물품'}</span><b>${esc(itemLabel(r))} · ${r.quantity}개</b></div>
@@ -638,7 +631,7 @@ function render() {
   else if (hash === '#/guide') html = viewGuide();
   else html = viewHome();
   root.innerHTML = html;
-  paintMiniMap();
+  mountMaps();
 
   if (focused) {
     const el = document.getElementById(focused);
@@ -647,15 +640,80 @@ function render() {
   }
 }
 
-function paintMiniMap() {
-  const canvas = $('#mini-map');
+// ── 열람실 지도 ─────────────────────────────
+
+// 화면을 다시 그려도 자리 고르기 지도는 보던 곳을 유지한다
+const maps = { picker: null, live: null, pickerView: null };
+
+function mapCard(id, title, caption) {
+  return `
+    <section class="card map-card">
+      <div class="map-head"><h2>${title}</h2><span class="caption">${caption}</span></div>
+      <div class="map-wrap">
+        <canvas id="${id}" aria-label="열람실 지도"></canvas>
+        <div class="map-zoom">
+          <div class="map-zoom-pair">
+            <button data-action="map-zoom" data-map="${id}" data-zoom="in" aria-label="확대">${icon('plus', 'sm')}</button>
+            <button data-action="map-zoom" data-map="${id}" data-zoom="out" aria-label="축소">${icon('minus', 'sm')}</button>
+          </div>
+          <button data-action="map-zoom" data-map="${id}" data-zoom="fit" class="fit" aria-label="전체 보기">전체</button>
+        </div>
+      </div>
+      <div class="map-legend">
+        <span><i class="lg-chair"></i>좌석</span>
+        <span><i class="lg-pick"></i>${id === 'seat-map' ? '고른 자리' : '내 자리'}</span>
+        <span><i class="lg-temi"></i>temi</span>
+        <span><i class="lg-desk"></i>대여 데스크</span>
+      </div>
+    </section>`;
+}
+
+/** "95번 좌석 · 12번 책상" (지도에 없는 번호면 번호만) */
+function seatText(seat) {
+  if (!seat) return '-';
+  const s = state.layout && seatOf(state.layout, seat);
+  return s ? `${seat}번 좌석 · ${s.table.id}번 책상` : `${seat}번 좌석`;
+}
+
+function mountMaps() {
+  if (maps.picker) maps.pickerView = maps.picker.view();
+  maps.picker?.destroy();
+  maps.live?.destroy();
+  maps.picker = maps.live = null;
+  if (!state.layout) return;
+
+  const pickerCanvas = $('#seat-map');
+  if (pickerCanvas && state.draft) {
+    const seat = state.draft.seat;
+    maps.picker = createLayoutView(pickerCanvas, state.layout, {
+      view: maps.pickerView,
+      onSeat: (no) => {
+        state.draft.seat = String(no);
+        $('#seat').value = no;
+        updateSeatSummary();
+      },
+    });
+    maps.picker.update({ seat: Number(seat) || null, robot: state.robot?.position ?? null });
+    if (!maps.pickerView && seatOf(state.layout, seat)) maps.picker.focusSeat(seat, 30);
+  }
+
+  const liveCanvas = $('#live-map');
   const active = activeRequest();
-  if (!canvas || !state.mapData || !active) return;
-  drawMap(canvas, state.mapData, {
-    robot: state.robot?.position,
-    target: active.temi_location,
-    targetLabel: `${active.seat}번 좌석`,
-  });
+  if (liveCanvas && active) {
+    const seat = seatOf(state.layout, active.seat);
+    const robot = state.robot?.position ?? null;
+    maps.live = createLayoutView(liveCanvas, state.layout);
+    maps.live.update({ seat: Number(active.seat), robot, route: active.status === 'moving' });
+    maps.live.fitPoints([robot, seat?.table, state.layout.rentalDesk], 3, 30);
+  }
+}
+
+// 좌석 칸·요약·버튼·지도를 화면 전체를 다시 그리지 않고 맞춘다
+function updateSeatSummary() {
+  const seat = String(state.draft.seat ?? '').trim();
+  $('#sum-seat').textContent = seatText(seat);
+  $('#submit').disabled = !validSeat(seat);
+  maps.picker?.update({ seat: Number(seat) || null });
 }
 
 window.addEventListener('hashchange', () => {
@@ -677,6 +735,11 @@ async function submitReturn(rental, seat) {
 }
 
 const actions = {
+  'map-zoom'(el) {
+    const view = el.dataset.map === 'seat-map' ? maps.picker : maps.live;
+    if (el.dataset.zoom === 'fit') view?.fitAll();
+    else view?.zoomBy(el.dataset.zoom === 'in' ? 1.5 : 1 / 1.5);
+  },
   back(el) {
     location.hash = el.dataset.to;
   },
@@ -795,9 +858,9 @@ root.addEventListener('change', (e) => {
 root.addEventListener('input', (e) => {
   if (e.target.id !== 'seat') return;
   state.draft.seat = e.target.value;
+  updateSeatSummary();
   const seat = e.target.value.trim();
-  $('#sum-seat').textContent = seat ? `${seat}번` : '-';
-  $('#submit').disabled = !validSeat(seat);
+  if (seatOf(state.layout ?? { seats: new Map() }, seat)) maps.picker?.focusSeat(seat, 34);
 });
 
 root.addEventListener('submit', (e) => {

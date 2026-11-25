@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import WebSocket from 'ws';
 import { startServer } from '../src/app.js';
+import { loadLayout, seatPositionsFromLayout, zonesFromLayout } from '../src/layout.js';
+
+const layout = loadLayout();
+const zoneOf = (seat) => zonesFromLayout(layout).find((z) => seat >= z.seatFrom && seat <= z.seatTo);
+const seatPos = (seat) => seatPositionsFromLayout(layout).get(seat);
 
 const silent = { info() {}, warn() {}, error() {} };
 let server;
@@ -70,7 +75,7 @@ test('대여 → 출발 버튼 → 도착 → QR 인증 → 대여 완료 → �
   const itemId = 1; // USB-C 충전기
   const before = await stockOf(itemId);
 
-  const created = await call('/requests', { method: 'POST', body: { userId: user, type: 'rental', itemId, quantity: 2, seat: '128' } });
+  const created = await call('/requests', { method: 'POST', body: { userId: user, type: 'rental', itemId, quantity: 2, seat: '500' } });
   assert.equal(created.status, 400, '서비스 구역 밖 좌석은 거절');
   const ok = await call('/requests', { method: 'POST', body: { userId: user, type: 'rental', itemId, quantity: 2, seat: '095' } });
   assert.equal(ok.status, 200);
@@ -79,7 +84,9 @@ test('대여 → 출발 버튼 → 도착 → QR 인증 → 대여 완료 → �
 
   const goTo = await robot.next('goTo');
   assert.equal(goTo.requestId, ok.data.id);
-  assert.equal(goTo.location, 'humanities-c', '좌석 범위로 지점 결정');
+  const zone = zoneOf(95);
+  assert.equal(goTo.location, zone.location, '좌석이 있는 책상으로 지점 결정');
+  assert.deepEqual(goTo.position, seatPos(95), '그 의자에서 가까운 쪽 책상 끝 좌표로 간다');
   assert.equal(goTo.seat, '95');
   assert.equal(goTo.quantity, 2);
   assert.equal(goTo.attempt, 1);
@@ -106,7 +113,9 @@ test('대여 → 출발 버튼 → 도착 → QR 인증 → 대여 완료 → �
 
   robot.send({ type: 'complete', requestId: goTo.requestId });
   assert.equal((await robot.next('end')).status, 'completed');
-  assert.equal((await robot.next('goHome')).location, 'home base');
+  const home = await robot.next('goHome');
+  assert.equal(home.location, 'home base');
+  assert.deepEqual(home.position, { x: layout.rentalDesk.x, y: layout.rentalDesk.y, yaw: layout.rentalDesk.yaw }, '대여 데스크 좌표로 돌아간다');
 
   const [rental] = (await call(`/rentals?userId=${user}`)).data;
   assert.equal(rental.status, 'active');
@@ -119,7 +128,7 @@ test('대여 → 출발 버튼 → 도착 → QR 인증 → 대여 완료 → �
   assert.equal(robot.has('goTo'), false, '복귀 전에는 배정하지 않음');
   robot.backHome();
   const goTo2 = await robot.next('goTo');
-  assert.equal(goTo2.location, 'humanities-a');
+  assert.equal(goTo2.location, zoneOf(15).location);
   assert.equal(robot.has('desk'), false, '대여를 마치고 돌아오면 회수할 물건이 없다');
   robot.send({ type: 'status', requestId: goTo2.requestId, state: 'moving' });
   robot.send({ type: 'status', requestId: goTo2.requestId, state: 'arrived' });
@@ -151,12 +160,12 @@ test('대여 → 출발 버튼 → 도착 → QR 인증 → 대여 완료 → �
 });
 
 test('좌석 번호는 숫자이고 서비스 구역 안이어야 한다', async () => {
-  for (const seat of ['', 'A-7', '12a', '0', '121', '99999']) {
+  for (const seat of ['', 'A-7', '12a', '0', '189', '99999']) {
     const { status } = await call('/requests', { method: 'POST', body: { userId: 'S-seat', type: 'rental', itemId: 3, seat } });
     assert.equal(status, 400, `좌석 '${seat}'`);
   }
   const info = await call('/info');
-  assert.deepEqual(info.data, { serviceArea: '인문자료실', seatMin: 1, seatMax: 120 });
+  assert.deepEqual(info.data, { serviceArea: '인문자료실', seatMin: 1, seatMax: 188 });
 });
 
 test('마지막 재고에 동시 신청하면 한 명만 성공', async () => {

@@ -13,6 +13,8 @@ export const defaults = {
     receiveMs: 2 * 60_000, // 인증 후 수령·반납 확인이 없으면 만료 (바구니 확인 필요)
   },
   maxMoveAttempts: 2, // 이동 실패 시 재시도를 포함한 총 시도 횟수
+  arriveRadiusM: 0.5, // 목표 좌표에서 이만큼(m) 안이면 도착으로 본다 (사람·의자 때문에 정확히 못 서는 경우)
   sweepIntervalMs: 2_000,
-  homeLocation: 'home base', // TEMI 충전 스테이션의 기본 위치 이름
+  homeLocation: 'home base', // 대여 데스크 좌표가 없을 때 돌아갈 TEMI 위치 이름 (충전 스테이션)
+  layoutFile: undefined, // 열람실 배치 파일. 비우면 web/shared/layout/library.json
 };

@@ -216,6 +216,7 @@
 
 .t-map {
   width: 100%;
+  aspect-ratio: 1.25; /* 그리는 크기를 캔버스 속성이 아니라 CSS로 고정한다 */
   display: block;
   border-radius: 3cqh;
   background: var(--t-surface);

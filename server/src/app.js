@@ -5,6 +5,7 @@ import express from 'express';
 import { createApi } from './api.js';
 import { defaults } from './config.js';
 import { openDb } from './db.js';
+import { loadLayout, seatPositionsFromLayout, zonesFromLayout } from './layout.js';
 import { createDispatcher } from './dispatcher.js';
 import { createEventHub } from './events.js';
 import { createRentalService } from './rentalService.js';
@@ -16,7 +17,11 @@ export async function startServer(overrides = {}) {
   const config = { ...defaults, ...overrides, timeouts: { ...defaults.timeouts, ...overrides.timeouts } };
   const log = overrides.log ?? console;
 
-  const db = openDb(config.dbFile, { seed: config.seed });
+  const layout = loadLayout(config.layoutFile);
+  const { x, y, yaw } = layout.rentalDesk;
+  config.homePosition = { x, y, yaw }; // temi가 물품을 싣는 대여 데스크
+  config.seatPositions = seatPositionsFromLayout(layout); // 좌석마다 temi가 설 자리
+  const db = openDb(config.dbFile, { seed: config.seed, zones: zonesFromLayout(layout) });
   const bus = new EventEmitter();
   const service = createRentalService(db, bus);
 

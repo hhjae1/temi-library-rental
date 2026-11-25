@@ -18,11 +18,27 @@ export function createDispatcher({ service, robot, config, log = console }) {
     zoneName: req.zone_name,
     seat: req.seat,
     location: req.temi_location,
+    // 좌표가 있으면 temi는 저장된 위치 대신 이 좌표로 간다 (temi 맵 좌표 m·라디안)
+    // 좌석마다 정해 둔 자리(의자에서 가까운 쪽 책상 끝)가 먼저, 없으면 책상 대표 지점
+    position: seatPosition(req),
+    arriveRadius: config.arriveRadiusM ?? 0.5, // 좌표 이동: 이 반경(m) 안에 들어오면 도착
     simTravelSec: req.sim_travel_sec, // 시뮬레이터 전용
   });
 
+  function seatPosition(req) {
+    const own = config.seatPositions?.get(Number(req.seat));
+    if (own) return { ...own };
+    return req.zone_x == null ? null : { x: req.zone_x, y: req.zone_y, yaw: req.zone_yaw ?? 0 };
+  }
+
   const atHome = () => robot.connected && AT_HOME_STATES.includes(robot.snapshot().state);
-  const goHome = () => robot.send({ type: ToRobot.GO_HOME, location: config.homeLocation });
+  const goHome = () =>
+    robot.send({
+      type: ToRobot.GO_HOME,
+      location: config.homeLocation,
+      position: config.homePosition ?? null,
+      arriveRadius: config.arriveRadiusM ?? 0.5,
+    });
 
   // 첫 시도(attempt 1)는 TEMI 화면에서 출발 버튼을 눌러야 출발한다. 이동 실패 후 재시도는 바로 다시 이동한다.
   // immediate: 회수·싣기 완료 버튼 하나로 이미 출발을 누른 경우

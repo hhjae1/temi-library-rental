@@ -1,9 +1,7 @@
 import { $, esc } from '/shared/api.js';
-import { drawMap } from '/shared/map.js';
+import { createLayoutView, loadLayout, pathLength, planPath } from '/shared/layout.js';
 import { illustration } from '/illustrations.js';
-import { buildFakeMap, LOCATIONS, toMapData } from './fakeMap.js';
 
-const HOME = 'home base';
 const HOME_TRAVEL_SEC = 5;
 const POSITION_MS = 300; // 실제 TEMI 앱과 비슷하게 1초에 몇 번 위치를 보낸다
 
@@ -12,27 +10,59 @@ const POSITION_MS = 300; // 실제 TEMI 앱과 비슷하게 1초에 몇 번 위�
 //   goTo      → robot.goTo(location) + OnGoToLocationStatusChangedListener
 //   위치      → OnCurrentPositionChangedListener
 //   speak     → robot.speak(TtsRequest)
-// 이 시뮬레이터는 예시 맵 위에서 직선으로 움직이는 것처럼 흉내 낸다.
-const pose = { x: LOCATIONS[0].x, y: LOCATIONS[0].y, yaw: 0 };
+// 이 시뮬레이터는 열람실 지도(web/shared/layout) 위에서 계단·책상을 돌아가는 길로 움직이는 것처럼 흉내 낸다.
+const pose = { x: 0, y: 0, yaw: 0 }; // 지도를 읽으면 대여 데스크에서 시작한다
+const SIM_SPEED = 0.8; // m/s (temi 평소 속도쯤)
+
+// 시뮬레이터 탭이 다른 탭(학생 앱)에 가려지면 Chrome이 setInterval을 1분에 한 번까지 늦춘다.
+// 그러면 temi가 멈춘 것처럼 보이고 이동 시간 초과로 실패하므로, 박자는 가려져도 늦춰지지 않는 Worker에서 받는다.
+function createTicker(ms) {
+  let fn = null;
+  let worker = null;
+  let fallback = null;
+  try {
+    const code = 'let t = null; onmessage = (e) => { clearInterval(t); t = e.data ? setInterval(() => postMessage(0), e.data) : null; };';
+    worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    worker.onmessage = () => fn?.();
+  } catch {
+    worker = null; // Worker를 못 쓰면 평소 타이머로
+  }
+  return {
+    start(next) {
+      fn = next;
+      if (worker) worker.postMessage(ms);
+      else fallback = setInterval(() => fn?.(), ms);
+    },
+    stop() {
+      fn = null;
+      worker?.postMessage(0);
+      clearInterval(fallback);
+    },
+  };
+}
 
 function createSimDriver() {
-  let timer = null;
+  const ticker = createTicker(POSITION_MS);
   return {
-    goTo(location, travelSec, { onComplete, onAbort }) {
+    goTo(goal, travelSec, { onComplete, onAbort, radius = 0.5 }) {
       this.stop();
-      const goal = LOCATIONS.find((l) => l.name === location) ?? LOCATIONS[0];
       const from = { ...pose };
+      // 이미 도착 반경 안이면 (예: 다시 연결된 뒤 이어 가기) 바로 도착
+      if (Math.hypot(goal.x - from.x, goal.y - from.y) <= radius) {
+        Promise.resolve().then(onComplete);
+        return;
+      }
+      const path = (layout && planPath(layout, from, goal)) ?? [from, goal];
+      const length = pathLength(path);
       const speed = Number($('#speed').value);
-      const total = (travelSec * 1000) / speed;
+      const total = (Math.max(2, length / SIM_SPEED) * 1000) / speed; // 지금 위치에서 남은 거리만큼 (다시 연결 후 이어 가도 처음부터 다시 걸리지 않게)
       const failAt = $('#fail-next').checked ? total * 0.5 : null;
       $('#fail-next').checked = false;
       const startedAt = Date.now();
-      pose.yaw = Math.atan2(goal.y - from.y, goal.x - from.x);
-      timer = setInterval(() => {
+      ticker.start(() => {
         const elapsed = Date.now() - startedAt;
         const t = Math.min(1, elapsed / total);
-        pose.x = from.x + (goal.x - from.x) * t;
-        pose.y = from.y + (goal.y - from.y) * t;
+        Object.assign(pose, pointAlong(path, length * t));
         sendPosition();
         if (failAt !== null && elapsed >= failAt) {
           this.stop();
@@ -40,13 +70,12 @@ function createSimDriver() {
         }
         if (t >= 1) {
           this.stop();
-          onComplete(location);
+          onComplete();
         }
-      }, POSITION_MS);
+      });
     },
     stop() {
-      clearInterval(timer);
-      timer = null;
+      ticker.stop();
     },
     speak(text) {
       if (!$('#tts').checked || !('speechSynthesis' in window)) return;
@@ -59,13 +88,31 @@ function createSimDriver() {
   };
 }
 
+/** 꺾은선을 따라 dist(m)만큼 간 곳과 그때 바라보는 방향 */
+function pointAlong(path, dist) {
+  for (let i = 0; i < path.length - 1; i++) {
+    const [a, b] = [path[i], path[i + 1]];
+    const seg = Math.hypot(b.x - a.x, b.y - a.y);
+    if (dist <= seg || i === path.length - 2) {
+      const u = seg ? Math.min(1, dist / seg) : 1;
+      return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, yaw: seg ? Math.atan2(b.y - a.y, b.x - a.x) : pose.yaw };
+    }
+    dist -= seg;
+  }
+  return { ...pose };
+}
+
 const driver = createSimDriver();
-const fakeMap = buildFakeMap();
-let mapData = null;
-toMapData(fakeMap).then((d) => {
-  mapData = d;
-  paintMap();
+let layout = null;
+let mapView = null;
+loadLayout().then((l) => {
+  layout = l;
+  Object.assign(pose, { x: l.rentalDesk.x, y: l.rentalDesk.y, yaw: l.rentalDesk.yaw });
+  sendPosition();
 });
+
+// 서버가 좌표를 주면 그 좌표로, 아니면 대여 데스크로
+const goalOf = (msg) => msg?.position ?? layout?.rentalDesk ?? pose;
 
 function sendPosition() {
   send({ type: 'position', x: round(pose.x), y: round(pose.y), yaw: round(pose.yaw) }, { quiet: true });
@@ -93,9 +140,7 @@ function connect() {
   ws = new WebSocket(url);
   ws.onopen = () => {
     setConn(true);
-    send({ type: 'hello', robotId: 'temi-sim', state: robotState(), locations: LOCATIONS.map((l) => l.name) });
-    send({ type: 'map', ...fakeMap }, { quiet: true });
-    log('out', `map (${fakeMap.width}x${fakeMap.height}, 위치 ${LOCATIONS.length}개)`);
+    send({ type: 'hello', robotId: 'temi-sim', state: robotState(), locations: [] });
     sendPosition();
   };
   ws.onmessage = (e) => {
@@ -103,8 +148,15 @@ function connect() {
     log('in', msg);
     handlers[msg.type]?.(msg);
   };
-  ws.onclose = () => {
+  ws.onclose = (e) => {
     setConn(false);
+    // 다른 시뮬레이터 창(또는 TEMI)이 연결을 가져갔으면 다시 붙지 않는다. 서로 뺏으며 이동이 계속 처음부터 시작되는 것을 막는다
+    if (e.code === 4001) {
+      manualOffline = true;
+      driver.stop();
+      banner('다른 창이 TEMI로 연결돼서 이 창은 연결을 끊었어요. 이 창을 쓰려면 \'다시 연결\'을 누르세요.', true);
+      return;
+    }
     if (!manualOffline) setTimeout(connect, 2000);
   };
 }
@@ -130,11 +182,12 @@ const handlers = {
     setScreen('ready');
     send({ type: 'status', requestId: msg.requestId, state: 'ready' });
   },
-  goHome() {
+  goHome(msg) {
     sim.task = null;
     setScreen('moving');
     send({ type: 'status', state: 'returning' });
-    driver.goTo(HOME, HOME_TRAVEL_SEC, {
+    driver.goTo(goalOf(msg), HOME_TRAVEL_SEC, {
+      radius: msg.arriveRadius,
       onComplete: () => {
         setScreen('idle');
         send({ type: 'status', state: 'idle' });
@@ -189,7 +242,8 @@ const handlers = {
 function startMove(task) {
   setScreen('moving');
   send({ type: 'status', requestId: task.requestId, state: 'moving' });
-  driver.goTo(task.location, task.simTravelSec ?? 8, {
+  driver.goTo(goalOf(task), task.simTravelSec ?? 8, {
+    radius: task.arriveRadius,
     onComplete: () => {
       const rental = task.requestType === 'rental';
       setScreen(rental ? 'arrived' : 'confirm'); // QR 인증은 물품을 받는 대여 학생만 한다
@@ -319,13 +373,15 @@ function render() {
 
 function paintMap() {
   const canvas = $('#sim-map');
-  if (!canvas || !mapData) return;
-  drawMap(canvas, mapData, {
-    robot: pose,
-    target: sim.task?.location ?? HOME,
-    targetLabel: sim.task ? `${sim.task.seat}번 좌석` : '데스크',
-    aspect: 1.25,
-  });
+  if (!canvas || !layout) return;
+  if (mapView?.canvas !== canvas) {
+    mapView?.destroy();
+    mapView = createLayoutView(canvas, layout, { interactive: false });
+    mapView.canvas = canvas;
+  }
+  const target = sim.task ? layout.tables.find((t) => `table-${t.id}` === sim.task.location) ?? null : null;
+  mapView.update({ robot: { ...pose }, target, seat: Number(sim.task?.seat) || null, route: Boolean(sim.task) });
+  mapView.fitPoints([pose, target ?? layout.rentalDesk], 2.5, 30);
 }
 
 let bannerTimer = null;

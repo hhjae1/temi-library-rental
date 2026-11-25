@@ -76,12 +76,12 @@ py = height - (y - originY) / resolution
 
 | type | 필드 | 설명 |
 |---|---|---|
-| `goTo` | `requestId`, `requestType`, `itemName`, `itemKind`, `quantity`, `area`, `zoneName`, `seat`, `location`, `attempt`, `immediate`, `simTravelSec` | `attempt`가 1이면 출발 버튼을 기다리고, 2 이상(이동 실패 후 재시도)이거나 `immediate`(회수·싣기 완료로 이미 눌렀음)면 바로 이동한다. `location`은 구역 단위로 TEMI 맵에 저장된 위치 이름 |
+| `goTo` | `requestId`, `requestType`, `itemName`, `itemKind`, `quantity`, `area`, `zoneName`, `seat`, `location`, `position`, `arriveRadius`, `attempt`, `immediate`, `simTravelSec` | `attempt`가 1이면 출발 버튼을 기다리고, 2 이상(이동 실패 후 재시도)이거나 `immediate`(회수·싣기 완료로 이미 눌렀음)면 바로 이동한다. `position` {`x`,`y`,`yaw`}가 있으면 그 좌표(그 의자에서 가까운 쪽 책상 끝, `web/shared/layout/library.json`)로 가고, 없으면 `location`(TEMI 맵에 저장된 위치 이름)으로 간다. 좌표 이동은 목표에서 `arriveRadius`(m, 기본 0.5) 안에 들어오면 멈추고 도착으로 본다 |
 | `desk` | `goTo` 필드(끝난 요청) + `mode`, `reason`, `next` | 데스크 처리. `mode`는 `collect`/`check`. `next`는 다음 요청(`goTo` 필드) 또는 `null`. 다음 요청이 새로 들어오면 다시 보낸다 |
 | `deskDone` | `requestId` | 데스크 처리 끝. 이미 다른 화면이면 무시한다 (버튼을 두 번 누른 경우) |
 | `verifyResult` | `requestId`, `ok`, `reason?` | 인증 결과 |
 | `end` | `requestId`, `status`, `reason?` | 요청 종료 (`completed`/`cancelled`/`expired`/`failed`). 화면 정리용 |
-| `goHome` | `location` | 홈베이스(`home base`)로 복귀 |
+| `goHome` | `location`, `position`, `arriveRadius` | 대여 데스크로 복귀. `position`이 있으면 그 좌표로, 없으면 `location`(`home base`)으로 |
 | `sync` | `goTo` 필드 + `status` | 재연결 시 진행 중이던 요청 상태 (`preparing`/`moving`/`arrived`/`verified`) |
 
 ## 시간 초과·재시도 (`server/src/config.js`)

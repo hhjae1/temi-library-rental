@@ -18,6 +18,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlin.math.hypot
 
 /**
  * 서버 프로토콜(docs/robot-protocol.md)과 temi SDK를 잇는다.
@@ -42,6 +43,8 @@ class RobotBridge(private val ui: Ui) :
         val zone: String, // 예: "인문자료실 C구역"
         val location: String,
         val attempt: Int,
+        val position: Position?, // 있으면 저장된 위치 대신 이 좌표로 간다 (그 의자에서 가까운 쪽 책상 끝)
+        val arriveRadius: Double, // 좌표 이동: 목표에서 이 반경(m) 안이면 도착
     ) {
         companion object {
             fun from(m: JSONObject) = Task(
@@ -54,6 +57,8 @@ class RobotBridge(private val ui: Ui) :
                 zone = listOf(m.optString("area"), m.optString("zoneName")).filter { it.isNotBlank() }.joinToString(" "),
                 location = m.optString("location"),
                 attempt = m.optInt("attempt", 1),
+                position = positionOf(m),
+                arriveRadius = arriveRadiusOf(m),
             )
         }
     }
@@ -92,10 +97,14 @@ class RobotBridge(private val ui: Ui) :
     var desk: DeskTask? = null
         private set
     private var deskSent = false // 데스크 버튼은 한 번만 보낸다
-    private var target: String? = null // goTo로 가는 중인 TEMI 위치 이름
+    private var target: String? = null // 가는 중인 TEMI 위치 이름. 좌표로 가는 중이면 TO_POSITION / TO_HOME_POSITION
     private var homeRetries = 0
+    private var homePosition: Position? = null // 대여 데스크 좌표 (goHome에 들어 있으면)
     private var mapMessage: String? = null // 접속할 때마다 다시 보낸다
     private var lastPositionAt = 0L
+    private var goal: Position? = null // 좌표로 가는 중이면 그 좌표 (도착 반경 판정용)
+    private var goalRadius = DEFAULT_ARRIVE_RADIUS
+    private var lastPosition: Position? = null
 
     fun start(url: String) {
         running = true
@@ -163,7 +172,9 @@ class RobotBridge(private val ui: Ui) :
     // 이동 중에는 자주 들어온다. 서버에는 0.5초에 한 번만 보낸다
     override fun onCurrentPositionChanged(position: Position) {
         main.post {
+            lastPosition = position
             ui.position(position.x, position.y, position.yaw)
+            checkArrivedByRadius(position)
             val now = System.currentTimeMillis()
             if (now - lastPositionAt < POSITION_INTERVAL_MS) return@post
             lastPositionAt = now
@@ -262,7 +273,7 @@ class RobotBridge(private val ui: Ui) :
                     report("ready")
                 }
             }
-            "goHome" -> goHome(msg.optString("location", HOME))
+            "goHome" -> goHome(msg.optString("location", HOME), positionOf(msg), arriveRadiusOf(msg))
             // 데스크로 돌아오면 회수나 바구니 확인을 받는다. 다음 요청이 새로 들어오면 다시 온다.
             "desk" -> {
                 task = null
@@ -285,8 +296,9 @@ class RobotBridge(private val ui: Ui) :
                 setScreen(screen) // PIN 패드를 비우고 QR 인식을 다시 시작한다
             }
             "end" -> {
-                if (target != null && target != HOME) robot.stopMovement()
+                if (target != null && target != HOME && target != TO_HOME_POSITION) robot.stopMovement()
                 target = null
+                goal = null
                 val status = msg.optString("status")
                 val reason = msg.optString("reason").takeIf { it.isNotBlank() && it != "null" }
                 val text = when (status) {
@@ -358,6 +370,16 @@ class RobotBridge(private val ui: Ui) :
         val t = task ?: return
         setScreen(Screen.MOVING)
         report("moving")
+        t.position?.let {
+            target = TO_POSITION
+            goal = it
+            goalRadius = t.arriveRadius
+            // 다시 연결된 뒤 이어 가는 경우처럼 이미 반경 안이면 움직이지 않고 도착
+            if (currentPosition()?.let { p -> distance(p, it) <= goalRadius } == true) return arrived(home = false)
+            robot.goToPosition(it)
+            return
+        }
+        goal = null
         // 맵에 없는 위치로 goTo를 보내면 temi가 반응하지 않으므로 먼저 확인한다
         val location = findLocation(t.location)
         if (location == null) {
@@ -371,11 +393,22 @@ class RobotBridge(private val ui: Ui) :
         robot.goTo(location)
     }
 
-    private fun goHome(name: String) {
+    private fun goHome(name: String, position: Position?, radius: Double = DEFAULT_ARRIVE_RADIUS) {
         task = null
         homeRetries = 0
         setScreen(Screen.RETURNING)
         report("returning")
+        // 대여 데스크 좌표가 있으면 그리로 (충전 스테이션 home base와 다른 곳일 수 있다)
+        if (position != null) {
+            homePosition = position
+            target = TO_HOME_POSITION
+            goal = position
+            goalRadius = radius
+            if (currentPosition()?.let { distance(it, position) <= radius } == true) return arrived(home = true)
+            robot.goToPosition(position)
+            return
+        }
+        goal = null
         val home = findLocation(name)
         if (home == null) {
             // 홈베이스가 맵에 없으면 (개발 중) 제자리를 홈으로 본다
@@ -395,26 +428,21 @@ class RobotBridge(private val ui: Ui) :
 
     private fun onGoToStatus(location: String, status: String, description: String) {
         val dest = target ?: return
-        if (!location.equals(dest, ignoreCase = true)) return // 이전 goTo의 보고는 무시
-        val home = dest.equals(HOME, ignoreCase = true)
+        // 이전 goTo의 보고는 무시한다. 좌표 이동(goToPosition)은 보고에 어떤 위치 이름이 오는지 실기에서 확인 전이라 이름을 따지지 않는다
+        val byPosition = dest == TO_POSITION || dest == TO_HOME_POSITION
+        if (!byPosition && !location.equals(dest, ignoreCase = true)) return
+        val home = dest == TO_HOME_POSITION || dest.equals(HOME, ignoreCase = true)
         when (status) {
-            OnGoToLocationStatusChangedListener.COMPLETE -> {
-                target = null
-                if (home) {
-                    setScreen(Screen.IDLE)
-                    report("idle")
-                } else {
-                    // QR 인증은 물품을 받는 대여 학생만 한다
-                    val rental = task?.rental == true
-                    setScreen(if (rental) Screen.ARRIVED else Screen.CONFIRM)
-                    report("arrived")
-                    speak("${task?.seat}번 좌석에 도착했습니다. ${if (rental) "앱의 QR 코드를 보여 주세요." else "바구니에 물품을 넣어 주세요."}")
-                }
-            }
+            OnGoToLocationStatusChangedListener.COMPLETE -> arrived(home)
             OnGoToLocationStatusChangedListener.ABORT -> when {
+                // 사람·의자 때문에 정확한 지점에 못 서고 멈춰도 목표 근처면 도착으로 본다
+                byPosition && nearGoal(ABORT_RADIUS_FACTOR) -> arrived(home)
                 home && homeRetries < HOME_RETRIES -> {
                     homeRetries++
-                    main.postDelayed({ if (target == dest) robot.goTo(dest) }, 3_000)
+                    main.postDelayed({
+                        if (target != dest) return@postDelayed
+                        if (dest == TO_HOME_POSITION) homePosition?.let { robot.goToPosition(it) } else robot.goTo(dest)
+                    }, 3_000)
                 }
                 home -> {
                     target = null
@@ -430,6 +458,45 @@ class RobotBridge(private val ui: Ui) :
         }
     }
 
+    /** 목표 지점(또는 그 반경 안)에 도착 */
+    private fun arrived(home: Boolean) {
+        target = null
+        goal = null
+        if (home) {
+            setScreen(Screen.IDLE)
+            report("idle")
+        } else {
+            // QR 인증은 물품을 받는 대여 학생만 한다
+            val rental = task?.rental == true
+            setScreen(if (rental) Screen.ARRIVED else Screen.CONFIRM)
+            report("arrived")
+            speak("${task?.seat}번 좌석에 도착했습니다. ${if (rental) "앱의 QR 코드를 보여 주세요." else "바구니에 물품을 넣어 주세요."}")
+        }
+    }
+
+    // 좌표 이동 중 목표 반경 안에 들어오면 temi를 세우고 도착으로 본다.
+    // 정확한 지점에 서려고 사람·의자 앞에서 오래 머뭇거리지 않게 한다
+    private fun checkArrivedByRadius(p: Position) {
+        val dest = target ?: return
+        if (dest != TO_POSITION && dest != TO_HOME_POSITION) return
+        val g = goal ?: return
+        if (distance(p, g) > goalRadius) return
+        val home = dest == TO_HOME_POSITION
+        target = null // 아래 stopMovement로 오는 ABORT 보고는 무시된다
+        robot.stopMovement()
+        arrived(home)
+    }
+
+    private fun nearGoal(factor: Double = 1.0): Boolean {
+        val g = goal ?: return false
+        val p = currentPosition() ?: return false
+        return distance(p, g) <= goalRadius * factor
+    }
+
+    private fun currentPosition(): Position? = runCatching { robot.getPosition() }.getOrNull() ?: lastPosition
+
+    private fun distance(a: Position, b: Position) = hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble())
+
     // 도서관이므로 짧게 말한다. 음량은 TEMI 설정에서 낮춰 둔다.
     private fun speak(text: String) {
         runCatching { robot.speak(TtsRequest.create(text, false)) }
@@ -437,6 +504,18 @@ class RobotBridge(private val ui: Ui) :
 
     companion object {
         const val HOME = "home base"
+        private const val TO_POSITION = "@position"
+        private const val TO_HOME_POSITION = "@home-position"
+
+        /** 서버 메시지의 position {x, y, yaw} (temi 맵 좌표 m·라디안) */
+        fun positionOf(m: JSONObject): Position? = m.optJSONObject("position")?.let {
+            Position(it.getDouble("x").toFloat(), it.getDouble("y").toFloat(), it.optDouble("yaw", 0.0).toFloat(), 0)
+        }
+
+        /** 서버가 정한 도착 반경 (m). 없으면 0.5m */
+        fun arriveRadiusOf(m: JSONObject): Double = m.optDouble("arriveRadius", DEFAULT_ARRIVE_RADIUS).takeIf { it > 0 } ?: DEFAULT_ARRIVE_RADIUS
+        const val DEFAULT_ARRIVE_RADIUS = 0.5
+        private const val ABORT_RADIUS_FACTOR = 2.0 // 멈춰 버렸을 때는 반경의 2배(기본 1m)까지 도착으로 본다
         private const val TAG = "RobotBridge"
         private const val RETRY_MIN_MS = 1_000L
         private const val RETRY_MAX_MS = 15_000L

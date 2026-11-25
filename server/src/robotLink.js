@@ -47,7 +47,12 @@ export function createRobotLink({ server, bus, path = '/ws/robot', log = console
   }
 
   wss.on('connection', (ws) => {
-    if (socket) socket.terminate(); // 새 연결이 오면 이전 연결은 끊는다
+    // 새 연결이 오면 이전 연결은 끊는다. 4001(다른 연결로 바뀜)을 받은 시뮬레이터 창은 다시 붙지 않는다
+    if (socket) {
+      const old = socket;
+      old.close(4001, 'replaced');
+      setTimeout(() => old.terminate(), 1000);
+    }
     socket = ws;
     ws.isAlive = true;
     update({ connected: true, state: RobotState.IDLE, lastSeen: Date.now() });

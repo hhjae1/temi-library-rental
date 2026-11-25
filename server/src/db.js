@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 // 스키마가 바뀌면 올린다. 버전이 다르면 개발용 DB를 새로 만든다 (프로토타입 단계).
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const SCHEMA = `
 -- 홈 화면에 보이는 물품 묶음 (충전기, 담요 ...)
@@ -32,13 +32,17 @@ CREATE TABLE IF NOT EXISTS items (
 );
 
 -- 좌석 번호 범위별로 temi가 찾아갈 지점. 학생은 좌석 번호만 입력하고, 서버가 범위로 지점을 고른다.
--- temi_location은 TEMI 맵에 저장한 위치 이름과 같아야 한다. temi는 이 지점에 멈추고 화면에 좌석 번호를 띄운다.
+-- 열람실 배치(web/shared/layout/library.json)의 책상 하나가 구역 하나다. x·y·yaw(temi 맵 좌표)가 있으면
+-- temi는 그 좌표로 간다(goToPosition). 없으면 TEMI 맵에 저장한 위치 이름 temi_location으로 간다.
 CREATE TABLE IF NOT EXISTS zones (
   id              INTEGER PRIMARY KEY,
   name            TEXT NOT NULL,     -- 관리자용 구역 이름 (A구역 ...)
   seat_from       INTEGER NOT NULL,
   seat_to         INTEGER NOT NULL,
   temi_location   TEXT NOT NULL UNIQUE,
+  x               REAL,
+  y               REAL,
+  yaw             REAL,
   sim_travel_sec  INTEGER NOT NULL DEFAULT 8,
   active          INTEGER NOT NULL DEFAULT 1,
   CHECK (seat_from <= seat_to)
@@ -87,13 +91,13 @@ CREATE INDEX IF NOT EXISTS requests_user ON requests(user_id);
 CREATE INDEX IF NOT EXISTS rentals_user ON rentals(user_id);
 `;
 
-export function openDb(file, { seed = true } = {}) {
+export function openDb(file, { seed = true, zones = [] } = {}) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   if (db.prepare('PRAGMA user_version').get().user_version !== SCHEMA_VERSION) resetSchema(db);
   db.exec(SCHEMA);
-  if (seed && db.prepare('SELECT COUNT(*) AS n FROM items').get().n === 0) seedDb(db);
+  if (seed && db.prepare('SELECT COUNT(*) AS n FROM items').get().n === 0) seedDb(db, zones);
   return db;
 }
 
@@ -106,7 +110,7 @@ function resetSchema(db) {
 }
 
 // 현장 조사 전 예시 데이터 (Figma 시안 기준). 실제 품목·수량·열람실은 확인 후 교체한다.
-function seedDb(db) {
+function seedDb(db, zones) {
   const category = db.prepare(`
     INSERT INTO categories (name, title, subtitle, description, option_label, notice, illustration, kind, needs_guide, max_quantity, sort)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -137,13 +141,11 @@ function seedDb(db) {
     [['밴드', '일회용 밴드', 5]],
   );
 
-  // 좌석 범위와 지점 이름은 예시. 인문자료실 좌석 배치를 조사한 뒤 바꾸고, 같은 이름으로 TEMI 맵에 위치를 저장한다.
-  const zone = db.prepare('INSERT INTO zones (name, seat_from, seat_to, temi_location, sim_travel_sec) VALUES (?, ?, ?, ?, ?)');
-  for (const row of [
-    ['A구역', 1, 40, 'humanities-a', 6],
-    ['B구역', 41, 80, 'humanities-b', 9],
-    ['C구역', 81, 120, 'humanities-c', 12],
-  ]) zone.run(...row);
+  // 구역(책상)은 열람실 배치 파일에서 만든다 (layout.js zonesFromLayout)
+  const zone = db.prepare(
+    'INSERT INTO zones (name, seat_from, seat_to, temi_location, x, y, yaw, sim_travel_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const z of zones) zone.run(z.name, z.seatFrom, z.seatTo, z.location, z.x ?? null, z.y ?? null, z.yaw ?? null, z.simTravelSec ?? 8);
 }
 
 export function transaction(db, fn) {
