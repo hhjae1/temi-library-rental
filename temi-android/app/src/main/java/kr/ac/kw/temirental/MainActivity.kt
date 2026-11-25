@@ -21,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
@@ -50,6 +51,8 @@ class MainActivity : Activity(), RobotBridge.Ui, OnRobotReadyListener {
     private val main = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("temi-rental", MODE_PRIVATE) }
     private val serverUrl get() = prefs.getString(KEY_URL, null) ?: BuildConfig.DEFAULT_SERVER_URL
+    // 실제 이동: 끄면 temi는 제자리에 있고 지도·서버에만 이동을 흉내 낸다 (기본: 끔)
+    private val realMove get() = prefs.getBoolean(KEY_REAL_MOVE, false)
 
     private var scanner: BarcodeView? = null
     private var mapView: MapCanvasView? = null
@@ -102,6 +105,7 @@ class MainActivity : Activity(), RobotBridge.Ui, OnRobotReadyListener {
     override fun onStart() {
         super.onStart()
         Robot.getInstance().addOnRobotReadyListener(this)
+        bridge.dryRun = !realMove
         bridge.start(serverUrl)
         updateStatus()
     }
@@ -349,14 +353,26 @@ class MainActivity : Activity(), RobotBridge.Ui, OnRobotReadyListener {
             setText(serverUrl)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         }
+        val move = CheckBox(this).apply {
+            text = "실제로 이동 (끄면 제자리에서 지도에만 이동을 표시)"
+            textSize = 18f
+            isChecked = realMove
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            addView(input)
+            addView(move)
+        }
         val locations = bridge.locations().joinToString(", ").ifBlank { "(없음)" }
         AlertDialog.Builder(this)
-            .setTitle("서버 주소")
-            .setMessage("예: ws://172.20.10.2:3000/ws/robot\n\nTEMI 맵 위치: $locations\n맵: ${map?.let { "${it.width}×${it.height}" } ?: "아직 못 읽음"}")
-            .setView(input)
+            .setTitle("설정")
+            .setMessage("서버 주소 예: ws://172.20.10.2:3000/ws/robot\n\nTEMI 맵 위치: $locations\n맵: ${map?.let { "${it.width}×${it.height}" } ?: "아직 못 읽음"}")
+            .setView(form)
             .setPositiveButton("저장") { _, _ ->
                 val url = input.text.toString().trim()
-                prefs.edit().putString(KEY_URL, url).apply()
+                prefs.edit().putString(KEY_URL, url).putBoolean(KEY_REAL_MOVE, move.isChecked).apply()
+                bridge.dryRun = !move.isChecked
                 bridge.changeServer(url)
                 updateStatus()
             }
@@ -367,7 +383,8 @@ class MainActivity : Activity(), RobotBridge.Ui, OnRobotReadyListener {
 
     private fun updateStatus() {
         if (!::statusChip.isInitialized) return
-        statusChip.text = if (connected) "서버 연결됨" else "서버 연결 안 됨"
+        val mode = if (realMove) "" else " · 이동 끔"
+        statusChip.text = (if (connected) "서버 연결됨" else "서버 연결 안 됨") + mode
         statusChip.setTextColor(if (connected) GREEN else DANGER)
         statusChip.background = rounded(if (connected) MINT else DANGER_SOFT, dp(999))
     }
@@ -526,6 +543,7 @@ class MainActivity : Activity(), RobotBridge.Ui, OnRobotReadyListener {
 
     companion object {
         private const val KEY_URL = "serverUrl"
+        private const val KEY_REAL_MOVE = "realMove"
         private const val REQ_CAMERA = 1
         private const val SCAN_COOLDOWN_MS = 2_500L
         private const val TOP_INSET = 80 // temi 시스템 상단 바 (실기 화면에서 약 65dp)

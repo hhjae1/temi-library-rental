@@ -2,6 +2,7 @@ package kr.ac.kw.temirental
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.robotemi.sdk.Robot
 import com.robotemi.sdk.TtsRequest
@@ -18,6 +19,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import kotlin.math.atan2
 import kotlin.math.hypot
 
 /**
@@ -106,6 +108,21 @@ class RobotBridge(private val ui: Ui) :
     private var goalRadius = DEFAULT_ARRIVE_RADIUS
     private var lastPosition: Position? = null
 
+    /**
+     * 실제 이동 끄기 (시뮬레이션). 켜 두면 temi는 제자리에 있고, 앱이 목표까지 가는 것처럼 위치를 만들어
+     * 지도·서버에 보내고 도착까지 처리한다. 화면·인증 흐름은 실제와 같다.
+     */
+    var dryRun = false
+        set(value) {
+            if (field == value) return
+            field = value
+            cancelSim()
+            simPose = null
+            if (value && target != null) robot.stopMovement() // 실제로 가던 중이면 세운다
+        }
+    private var simPose: Position? = null
+    private var simTask: Runnable? = null
+
     fun start(url: String) {
         running = true
         serverUrl = url
@@ -173,6 +190,7 @@ class RobotBridge(private val ui: Ui) :
     override fun onCurrentPositionChanged(position: Position) {
         main.post {
             lastPosition = position
+            if (dryRun) return@post // 시뮬레이션 중에는 만든 위치만 보낸다
             ui.position(position.x, position.y, position.yaw)
             checkArrivedByRadius(position)
             val now = System.currentTimeMillis()
@@ -201,7 +219,7 @@ class RobotBridge(private val ui: Ui) :
                             .put("state", robotState()).put("locations", JSONArray(locations())),
                     )
                     mapMessage?.let { webSocket.send(it) }
-                    runCatching { robot.getPosition() }.getOrNull()?.let { sendPosition(it) }
+                    currentPosition()?.let { sendPosition(it) }
                 }
             }
 
@@ -296,7 +314,8 @@ class RobotBridge(private val ui: Ui) :
                 setScreen(screen) // PIN 패드를 비우고 QR 인식을 다시 시작한다
             }
             "end" -> {
-                if (target != null && target != HOME && target != TO_HOME_POSITION) robot.stopMovement()
+                if (!dryRun && target != null && target != HOME && target != TO_HOME_POSITION) robot.stopMovement()
+                if (target != null && target != HOME && target != TO_HOME_POSITION) cancelSim()
                 target = null
                 goal = null
                 val status = msg.optString("status")
@@ -376,10 +395,15 @@ class RobotBridge(private val ui: Ui) :
             goalRadius = t.arriveRadius
             // 다시 연결된 뒤 이어 가는 경우처럼 이미 반경 안이면 움직이지 않고 도착
             if (currentPosition()?.let { p -> distance(p, it) <= goalRadius } == true) return arrived(home = false)
+            if (dryRun) return simulateMove(it, home = false)
             robot.goToPosition(it)
             return
         }
         goal = null
+        if (dryRun) {
+            target = t.location
+            return simulateMove(null, home = false)
+        }
         // 맵에 없는 위치로 goTo를 보내면 temi가 반응하지 않으므로 먼저 확인한다
         val location = findLocation(t.location)
         if (location == null) {
@@ -405,10 +429,15 @@ class RobotBridge(private val ui: Ui) :
             goal = position
             goalRadius = radius
             if (currentPosition()?.let { distance(it, position) <= radius } == true) return arrived(home = true)
+            if (dryRun) return simulateMove(position, home = true)
             robot.goToPosition(position)
             return
         }
         goal = null
+        if (dryRun) {
+            target = name
+            return simulateMove(null, home = true)
+        }
         val home = findLocation(name)
         if (home == null) {
             // 홈베이스가 맵에 없으면 (개발 중) 제자리를 홈으로 본다
@@ -427,6 +456,7 @@ class RobotBridge(private val ui: Ui) :
     }
 
     private fun onGoToStatus(location: String, status: String, description: String) {
+        if (dryRun) return // 시뮬레이션 중에는 실제 이동 보고를 쓰지 않는다
         val dest = target ?: return
         // 이전 goTo의 보고는 무시한다. 좌표 이동(goToPosition)은 보고에 어떤 위치 이름이 오는지 실기에서 확인 전이라 이름을 따지지 않는다
         val byPosition = dest == TO_POSITION || dest == TO_HOME_POSITION
@@ -477,6 +507,7 @@ class RobotBridge(private val ui: Ui) :
     // 좌표 이동 중 목표 반경 안에 들어오면 temi를 세우고 도착으로 본다.
     // 정확한 지점에 서려고 사람·의자 앞에서 오래 머뭇거리지 않게 한다
     private fun checkArrivedByRadius(p: Position) {
+        if (dryRun) return
         val dest = target ?: return
         if (dest != TO_POSITION && dest != TO_HOME_POSITION) return
         val g = goal ?: return
@@ -493,7 +524,50 @@ class RobotBridge(private val ui: Ui) :
         return distance(p, g) <= goalRadius * factor
     }
 
-    private fun currentPosition(): Position? = runCatching { robot.getPosition() }.getOrNull() ?: lastPosition
+    private fun currentPosition(): Position? =
+        if (dryRun) simPose ?: realPosition() else realPosition()
+
+    private fun realPosition(): Position? = runCatching { robot.getPosition() }.getOrNull() ?: lastPosition
+
+    // ── 시뮬레이션 이동 (실제 이동 끔) ──
+
+    /** goal까지 직선으로 0.8m/s로 가는 것처럼 위치를 보낸다. goal이 없으면(위치 이름만 받음) 3초 뒤 도착 */
+    private fun simulateMove(goalPos: Position?, home: Boolean) {
+        cancelSim()
+        if (goalPos == null) {
+            val done = Runnable { simTask = null; arrived(home) }
+            simTask = done
+            main.postDelayed(done, SIM_NO_POSITION_MS)
+            return
+        }
+        val from = currentPosition() ?: Position(0f, 0f, 0f, 0)
+        val dist = distance(from, goalPos)
+        val totalMs = (dist / SIM_SPEED * 1000).coerceAtLeast(2000.0)
+        val yaw = atan2((goalPos.y - from.y).toDouble(), (goalPos.x - from.x).toDouble()).toFloat()
+        val startedAt = SystemClock.uptimeMillis()
+        val tick = object : Runnable {
+            override fun run() {
+                val t = ((SystemClock.uptimeMillis() - startedAt) / totalMs).coerceAtMost(1.0).toFloat()
+                val p = Position(from.x + (goalPos.x - from.x) * t, from.y + (goalPos.y - from.y) * t, yaw, 0)
+                simPose = p
+                ui.position(p.x, p.y, p.yaw)
+                sendPosition(p)
+                if (t >= 1f || distance(p, goalPos) <= goalRadius) {
+                    simTask = null
+                    arrived(home)
+                } else {
+                    main.postDelayed(this, POSITION_INTERVAL_MS)
+                }
+            }
+        }
+        simTask = tick
+        main.post(tick)
+    }
+
+    private fun cancelSim() {
+        simTask?.let { main.removeCallbacks(it) }
+        simTask = null
+    }
 
     private fun distance(a: Position, b: Position) = hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble())
 
@@ -515,6 +589,8 @@ class RobotBridge(private val ui: Ui) :
         /** 서버가 정한 도착 반경 (m). 없으면 0.5m */
         fun arriveRadiusOf(m: JSONObject): Double = m.optDouble("arriveRadius", DEFAULT_ARRIVE_RADIUS).takeIf { it > 0 } ?: DEFAULT_ARRIVE_RADIUS
         const val DEFAULT_ARRIVE_RADIUS = 0.5
+        private const val SIM_SPEED = 0.8 // m/s, 시뮬레이션 이동 속도
+        private const val SIM_NO_POSITION_MS = 3_000L
         private const val ABORT_RADIUS_FACTOR = 2.0 // 멈춰 버렸을 때는 반경의 2배(기본 1m)까지 도착으로 본다
         private const val TAG = "RobotBridge"
         private const val RETRY_MIN_MS = 1_000L
