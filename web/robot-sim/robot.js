@@ -381,7 +381,7 @@ function paintMap() {
   }
   const target = sim.task ? layout.tables.find((t) => `table-${t.id}` === sim.task.location) ?? null : null;
   mapView.update({ robot: { ...pose }, target, seat: Number(sim.task?.seat) || null, route: Boolean(sim.task) });
-  mapView.fitPoints([pose, target ?? layout.rentalDesk], 2.5, 30);
+  mapView.fitPoints([pose, layout.demoSpot ?? target ?? layout.rentalDesk], 2.5, 30);
 }
 
 let bannerTimer = null;

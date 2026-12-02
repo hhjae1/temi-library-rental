@@ -30,11 +30,12 @@ export function zonesFromLayout(layout) {
 }
 
 // 좌석 번호 → temi가 설 자리 { x, y, yaw }: 그 의자에서 가까운 쪽 책상 끝 통로, 의자를 바라본다
+// 시연 자리(demoSpot)가 있으면 모든 좌석이 그 자리로 간다 (사람이 많아 책상까지 못 갈 때)
 export function seatPositionsFromLayout(layout) {
   const out = new Map();
   for (const t of layout.tables) {
     for (const s of t.seats) {
-      const { x, y, yaw } = s.approach ?? t.approach;
+      const { x, y, yaw } = layout.demoSpot ?? s.approach ?? t.approach;
       out.set(s.no, { x, y, yaw });
     }
   }

@@ -396,9 +396,10 @@ export function createLayoutView(canvas, layout, { interactive = true, onSeat = 
     const targetTable = state.target ?? (state.seat ? seatOf(layout, state.seat)?.table : null);
     for (const t of layout.tables) drawTable(ctx, t, t === targetTable);
     drawRentalDesk(ctx);
+    drawDemoSpot(ctx);
     if (state.route && state.robot && targetTable) {
       // 좌석을 알면 그 의자에서 가까운 쪽 책상 끝, 아니면 책상 대표 지점
-      const goal = (state.seat && seatOf(layout, state.seat)?.approach) || targetTable.approach;
+      const goal = layout.demoSpot || (state.seat && seatOf(layout, state.seat)?.approach) || targetTable.approach;
       drawRoute(ctx, state.robot, goal);
     }
     if (state.robot) drawRobot(ctx, state.robot);
@@ -465,6 +466,17 @@ export function createLayoutView(canvas, layout, { interactive = true, onSeat = 
     }
     const size = Math.max(10, Math.min(14, scale * 0.45));
     pill(ctx, x, y + dy, d.name, size, C.warm, C.white);
+  }
+
+  // 시연 자리: 있으면 모든 배달이 여기로 간다
+  function drawDemoSpot(ctx) {
+    const d = layout.demoSpot;
+    if (!d) return;
+    const [x, y] = toScreen(d.x, d.y);
+    dot(ctx, x, y, 9, C.white);
+    dot(ctx, x, y, 7, C.green);
+    const size = Math.max(10, Math.min(14, scale * 0.45));
+    pill(ctx, x, y + 22, d.name ?? '시연 자리', size, C.green, C.white);
   }
 
   // 예상 경로: 한 번 찾아 두고, temi가 그 길에서 1m 넘게 벗어나면 다시 찾는다

@@ -704,7 +704,7 @@ function mountMaps() {
     const robot = state.robot?.position ?? null;
     maps.live = createLayoutView(liveCanvas, state.layout);
     maps.live.update({ seat: Number(active.seat), robot, route: active.status === 'moving' });
-    maps.live.fitPoints([robot, seat?.table, state.layout.rentalDesk], 3, 30);
+    maps.live.fitPoints([robot, state.layout.demoSpot ?? seat?.table, state.layout.rentalDesk], 3, 30);
   }
 }
 
