@@ -25,27 +25,57 @@ export function createDispatcher({ service, robot, config, log = console }) {
     simTravelSec: req.sim_travel_sec, // 시뮬레이터 전용
   });
 
+  // 상대 시연 자리: 요청마다 처음 보낼 때 temi 위치에서 바라보는 방향으로 forward(m) 앞. 돌아올 곳은 그 출발 위치
+  const demoAnchors = new Map(); // requestId → { from, to }
+  let lastDemoFrom = null;
+  function demoAnchor(req) {
+    const d = config.demoSpot;
+    if (!d?.relative) return null;
+    let a = demoAnchors.get(req.id);
+    if (!a) {
+      const p = robot.snapshot().position;
+      if (!p) return null; // 위치를 모르면 원래 좌석 좌표로
+      const f = Number(d.forward) || 1.2;
+      const yaw = p.yaw ?? 0;
+      a = {
+        from: { x: p.x, y: p.y, yaw },
+        to: { x: p.x + f * Math.cos(yaw), y: p.y + f * Math.sin(yaw), yaw },
+      };
+      demoAnchors.set(req.id, a);
+    }
+    lastDemoFrom = a.from;
+    return a;
+  }
+
   function seatPosition(req) {
+    const demo = demoAnchor(req);
+    if (demo) return { ...demo.to };
     const own = config.seatPositions?.get(Number(req.seat));
     if (own) return { ...own };
     return req.zone_x == null ? null : { x: req.zone_x, y: req.zone_y, yaw: req.zone_yaw ?? 0 };
   }
 
   const atHome = () => robot.connected && AT_HOME_STATES.includes(robot.snapshot().state);
-  const goHome = () =>
-    robot.send({
+  const goHome = () => {
+    // 상대 시연 자리로 갔으면 출발했던 자리로 돌아온다
+    const position = (config.demoSpot?.relative && lastDemoFrom) || config.homePosition || null;
+    robot.setGoal?.(position);
+    return robot.send({
       type: ToRobot.GO_HOME,
       // 좌표가 있고 저장된 home base를 쓰지 않으면 위치 이름을 비워 temi가 좌표로 가게 한다
-      location: config.homePosition && !config.useSavedHomeBase ? '' : config.homeLocation,
-      position: config.homePosition ?? null,
+      location: position && !config.useSavedHomeBase ? '' : config.homeLocation,
+      position,
       arriveRadius: config.arriveRadiusM ?? 0.5,
     });
+  };
 
   // 첫 시도(attempt 1)는 TEMI 화면에서 출발 버튼을 눌러야 출발한다. 이동 실패 후 재시도는 바로 다시 이동한다.
   // immediate: 회수·싣기 완료 버튼 하나로 이미 출발을 누른 경우
   function dispatch(req, { immediate = false } = {}) {
     const r = service.markDispatched(req.id);
-    robot.send({ type: ToRobot.GO_TO, ...task(r), attempt: r.attempts, immediate });
+    const t = task(r);
+    robot.setGoal?.(t.position);
+    robot.send({ type: ToRobot.GO_TO, ...t, attempt: r.attempts, immediate });
     log.info(`[dispatch] #${r.id} → ${r.temi_location} (시도 ${r.attempts})`);
   }
 

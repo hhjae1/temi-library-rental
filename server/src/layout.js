@@ -35,7 +35,8 @@ export function seatPositionsFromLayout(layout) {
   const out = new Map();
   for (const t of layout.tables) {
     for (const s of t.seats) {
-      const { x, y, yaw } = layout.demoSpot ?? s.approach ?? t.approach;
+      const fixedDemo = Number.isFinite(layout.demoSpot?.x) ? layout.demoSpot : null;
+      const { x, y, yaw } = fixedDemo ?? s.approach ?? t.approach;
       out.set(s.no, { x, y, yaw });
     }
   }

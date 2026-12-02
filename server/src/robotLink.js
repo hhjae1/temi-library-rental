@@ -16,6 +16,7 @@ export function createRobotLink({ server, bus, path = '/ws/robot', log = console
     lastSeen: null,
     position: null, // TEMI 맵 좌표 { x, y, yaw, at }
     mapVersion: null, // 맵을 받을 때마다 바뀐다. 화면은 바뀌면 GET /api/robot/map 으로 다시 받는다
+    goal: null, // 지금 보낸 이동 목표 좌표 { x, y, yaw } (화면의 예상 경로용)
   };
   let map = null; // TEMI 맵 이미지(PNG)와 좌표 정보. 크기가 커서 snapshot과 따로 둔다
 
@@ -100,6 +101,7 @@ export function createRobotLink({ server, bus, path = '/ws/robot', log = console
       return snapshot.connected;
     },
     snapshot: () => ({ ...snapshot }),
+    setGoal: (goal) => update({ goal: goal ?? null }),
     map: () => map,
     send(msg) {
       if (!socket || socket.readyState !== socket.OPEN) return false;

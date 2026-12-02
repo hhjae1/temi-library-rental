@@ -711,8 +711,12 @@ function mountMaps() {
     const seat = seatOf(state.layout, active.seat);
     const robot = robotPosition();
     maps.live = createLayoutView(liveCanvas, state.layout);
-    maps.live.update({ seat: Number(active.seat), robot, route: active.status === 'moving' });
-    maps.live.fitPoints([robot, state.layout.demoSpot ?? seat?.table, state.layout.rentalDesk], 3, 30);
+    const goal = state.robot?.goal ?? null;
+    maps.live.update({ seat: Number(active.seat), robot, route: active.status === 'moving', goal });
+    const demo = state.layout.demoSpot;
+    const focus = goal ?? (Number.isFinite(demo?.x) ? demo : seat?.table);
+    // 상대 시연 자리면 temi 주변만 크게 보여 준다
+    maps.live.fitPoints(demo?.relative ? [robot, focus] : [robot, focus, state.layout.rentalDesk], 3, 30);
   }
 }
 

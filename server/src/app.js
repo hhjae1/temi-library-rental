@@ -21,6 +21,7 @@ export async function startServer(overrides = {}) {
   const { x, y, yaw } = layout.rentalDesk;
   config.homePosition = { x, y, yaw }; // temi가 물품을 싣는 대여 데스크
   config.seatPositions = seatPositionsFromLayout(layout); // 좌석마다 temi가 설 자리
+  config.demoSpot = layout.demoSpot ?? null; // 시연 자리 (relative면 출발 위치 기준)
   const db = openDb(config.dbFile, { seed: config.seed, zones: zonesFromLayout(layout) });
   const bus = new EventEmitter();
   const service = createRentalService(db, bus);

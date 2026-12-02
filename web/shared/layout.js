@@ -292,7 +292,8 @@ class MinHeap {
  * @param opts.view         이전 화면 위치 { cx, cy, scale } — 다시 그려도 보던 곳을 유지할 때
  */
 export function createLayoutView(canvas, layout, { interactive = true, onSeat = null, view = null } = {}) {
-  const state = { robot: null, seat: null, target: null, route: false };
+  const state = { robot: null, seat: null, target: null, route: false, goal: null };
+  const fixedDemo = () => (Number.isFinite(layout.demoSpot?.x) ? layout.demoSpot : null);
   const { width: W, height: H, originX, originY, resolution: res } = layout.map;
   let cssW = 0;
   let cssH = 0;
@@ -399,7 +400,8 @@ export function createLayoutView(canvas, layout, { interactive = true, onSeat = 
     drawDemoSpot(ctx);
     if (state.route && state.robot && targetTable) {
       // 좌석을 알면 그 의자에서 가까운 쪽 책상 끝, 아니면 책상 대표 지점
-      const goal = layout.demoSpot || (state.seat && seatOf(layout, state.seat)?.approach) || targetTable.approach;
+      // 서버가 보낸 목표(state.goal)가 먼저, 없으면 고정 시연 자리 → 좌석 자리 → 책상 대표 지점
+      const goal = state.goal || fixedDemo() || (state.seat && seatOf(layout, state.seat)?.approach) || targetTable.approach;
       drawRoute(ctx, state.robot, goal);
     }
     if (state.robot) drawRobot(ctx, state.robot);
@@ -470,7 +472,8 @@ export function createLayoutView(canvas, layout, { interactive = true, onSeat = 
 
   // 시연 자리: 있으면 모든 배달이 여기로 간다
   function drawDemoSpot(ctx) {
-    const d = layout.demoSpot;
+    // 고정 시연 자리, 또는 상대 시연 자리면 배달 중일 때 서버가 보낸 목표
+    const d = fixedDemo() ?? (layout.demoSpot && state.route && state.goal ? { ...state.goal, name: layout.demoSpot.name } : null);
     if (!d) return;
     const [x, y] = toScreen(d.x, d.y);
     dot(ctx, x, y, 9, C.white);
