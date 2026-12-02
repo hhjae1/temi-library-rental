@@ -422,7 +422,17 @@ class RobotBridge(private val ui: Ui) :
         homeRetries = 0
         setScreen(Screen.RETURNING)
         report("returning")
-        // 대여 데스크 좌표가 있으면 그리로 (충전 스테이션 home base와 다른 곳일 수 있다)
+        // 실제 이동: TEMI 맵에 저장된 위치(home base = 대여 데스크)가 있으면 그 위치로 간다 (충전 스테이션 앞에 정확히 선다)
+        if (!dryRun) {
+            findLocation(name)?.let { saved ->
+                homePosition = position
+                target = saved
+                goal = null
+                robot.goTo(saved)
+                return
+            }
+        }
+        // 저장된 위치가 없거나 시뮬레이션이면 대여 데스크 좌표로
         if (position != null) {
             homePosition = position
             target = TO_HOME_POSITION

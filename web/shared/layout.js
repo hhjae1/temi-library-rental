@@ -50,6 +50,7 @@ export const seatOf = (layout, no) => layout.seats.get(Number(no)) ?? null;
 // 돌아가게 하려고, 바탕 그림의 흰 바닥만 지나갈 수 있는 격자를 만들어 A*로 찾는다.
 const CELL = 0.1; // 격자 한 칸 (m)
 const CLEAR = 0.3; // temi 반지름 + 여유 (m). 벽·책상·의자에서 이만큼은 떨어진다
+const SQUEEZE = 0.18; // 맵 노이즈로 좁아 보이는 통로(예: 홈베이스 앞)는 이만큼까지 비싸게 쳐서 지나간다
 const PREFER = 0.9; // 이보다 가까우면 조금씩 비싸게 쳐서 통로 가운데로 다니게 한다
 
 function buildGrid(layout) {
@@ -136,7 +137,7 @@ export function planPath(layout, from, to) {
   const { gw, gh, dist, toCell, toWorld } = layout.grid;
   const N = gw * gh;
   const inside = (x, y) => x >= 0 && y >= 0 && x < gw && y < gh;
-  const free = (i) => dist[i] >= CLEAR;
+  const free = (i) => dist[i] >= SQUEEZE;
 
   // 출발·도착이 벽에 붙어 있으면 가장 가까운 지나갈 수 있는 칸에서 시작한다
   const snap = ([x, y]) => {
@@ -157,7 +158,7 @@ export function planPath(layout, from, to) {
   const t = snap(toCell(to.x, to.y));
   if (s < 0 || t < 0) return null;
 
-  const cost = (i) => 1 + 2 * Math.max(0, 1 - dist[i] / PREFER);
+  const cost = (i) => 1 + 2 * Math.max(0, 1 - dist[i] / PREFER) + (dist[i] < CLEAR ? 20 : 0);
   const tx = t % gw;
   const ty = Math.floor(t / gw);
   const h = (i) => {
