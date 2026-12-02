@@ -668,6 +668,14 @@ function mapCard(id, title, caption) {
     </section>`;
 }
 
+// temi 위치. temi가 위치를 못 보냈는데 데스크에서 대기 중이면 대여 데스크에 있는 것으로 그린다
+function robotPosition() {
+  const r = state.robot;
+  if (r?.position) return r.position;
+  if (r?.connected && ['idle', 'ready', 'desk'].includes(r.state) && state.layout) return { ...state.layout.rentalDesk };
+  return null;
+}
+
 /** "95번 좌석 · 12번 책상" (지도에 없는 번호면 번호만) */
 function seatText(seat) {
   if (!seat) return '-';
@@ -693,7 +701,7 @@ function mountMaps() {
         updateSeatSummary();
       },
     });
-    maps.picker.update({ seat: Number(seat) || null, robot: state.robot?.position ?? null });
+    maps.picker.update({ seat: Number(seat) || null, robot: robotPosition() });
     if (!maps.pickerView && seatOf(state.layout, seat)) maps.picker.focusSeat(seat, 30);
   }
 
@@ -701,7 +709,7 @@ function mountMaps() {
   const active = activeRequest();
   if (liveCanvas && active) {
     const seat = seatOf(state.layout, active.seat);
-    const robot = state.robot?.position ?? null;
+    const robot = robotPosition();
     maps.live = createLayoutView(liveCanvas, state.layout);
     maps.live.update({ seat: Number(active.seat), robot, route: active.status === 'moving' });
     maps.live.fitPoints([robot, state.layout.demoSpot ?? seat?.table, state.layout.rentalDesk], 3, 30);

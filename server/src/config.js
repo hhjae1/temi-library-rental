@@ -16,5 +16,8 @@ export const defaults = {
   arriveRadiusM: 0.5, // 목표 좌표에서 이만큼(m) 안이면 도착으로 본다 (사람·의자 때문에 정확히 못 서는 경우)
   sweepIntervalMs: 2_000,
   homeLocation: 'home base', // 대여 데스크 좌표가 없을 때 돌아갈 TEMI 위치 이름 (충전 스테이션)
+  // true면 temi에 저장된 home base 위치로 돌아간다. false면 앱의 대여 데스크 좌표(library.json)로 간다.
+  // temi 맵의 home base가 실제 자리와 다르게 저장돼 있어서(2026-12-02) 좌표를 쓴다
+  useSavedHomeBase: false,
   layoutFile: undefined, // 열람실 배치 파일. 비우면 web/shared/layout/library.json
 };

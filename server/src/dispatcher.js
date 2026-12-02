@@ -35,7 +35,8 @@ export function createDispatcher({ service, robot, config, log = console }) {
   const goHome = () =>
     robot.send({
       type: ToRobot.GO_HOME,
-      location: config.homeLocation,
+      // 좌표가 있고 저장된 home base를 쓰지 않으면 위치 이름을 비워 temi가 좌표로 가게 한다
+      location: config.homePosition && !config.useSavedHomeBase ? '' : config.homeLocation,
       position: config.homePosition ?? null,
       arriveRadius: config.arriveRadiusM ?? 0.5,
     });

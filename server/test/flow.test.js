@@ -114,7 +114,7 @@ test('대여 → 출발 버튼 → 도착 → QR 인증 → 대여 완료 → �
   robot.send({ type: 'complete', requestId: goTo.requestId });
   assert.equal((await robot.next('end')).status, 'completed');
   const home = await robot.next('goHome');
-  assert.equal(home.location, 'home base');
+  assert.equal(home.location, '', 'temi에 저장된 home base 대신 대여 데스크 좌표로 (useSavedHomeBase: false)');
   assert.deepEqual(home.position, { x: layout.rentalDesk.x, y: layout.rentalDesk.y, yaw: layout.rentalDesk.yaw }, '대여 데스크 좌표로 돌아간다');
 
   const [rental] = (await call(`/rentals?userId=${user}`)).data;

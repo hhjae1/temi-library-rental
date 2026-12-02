@@ -28,6 +28,8 @@ export function createRobotLink({ server, bus, path = '/ws/robot', log = console
   function onPosition(msg) {
     const { x, y, yaw } = msg;
     if (![x, y].every(Number.isFinite)) return;
+    // temi가 아직 맵에서 자기 위치를 못 잡으면 (0, 0, 0)을 보낸다. 진짜 위치가 아니므로 버린다
+    if (x === 0 && y === 0 && !yaw) return;
     snapshot.position = { x, y, yaw: Number.isFinite(yaw) ? yaw : 0, at: Date.now() };
     snapshot.lastSeen = snapshot.position.at;
     bus.emit('position', snapshot.position);
